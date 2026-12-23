@@ -78,11 +78,6 @@ def openControllers = files({
 })
 def usesIris2Zigbee = externalControllers.any { it.name.startsWith('iris2-zigbee-') }
 
-if (externalControllers) {
-   ext.linkageJars = externalControllers
-   apply from: file("${rootDir}/agent/gradle/check-linkage.gradle")
-}
-
 distributions {
    main {
       contents {

@@ -346,7 +346,7 @@ The original Iris hub firmware included closed-source controller jars for ZigBee
   -Pexternal_jars_dir=/path/to/controller/jars
 ```
 
-These replace the open-source `arcus-zigbee-controller` and `arcus-zw-controller` in the distribution. Other jars in the directory, such as the camera controller, are ignored. The build fails if the directory doesn't have exactly one jar for each controller, or if a jar uses a method or field that this version of the agent doesn't have (`agent/gradle/check-linkage.gradle`).
+These replace the open-source `arcus-zigbee-controller` and `arcus-zw-controller` in the distribution. Other jars in the directory, such as the camera controller, are ignored. The build fails if the directory doesn't have exactly one jar for each controller.
 
 The resulting `.tar.gz` is the complete agent bundle for the hub OS: copy it to `meta-iris/recipes-core/iris-agent/files/arcus-agent-hub.tar.gz` in arcushubos. To always build with the same jars, set `external_jars_dir` in `~/.gradle/gradle.properties`.
 
