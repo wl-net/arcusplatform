@@ -55,6 +55,34 @@ jar {
    }
 }
 
+// Closed-source controllers to bundle in place of the open-source ones.
+// Usage: ./gradlew distTar -Pexternal_jars_dir=/path/to/controller/jars
+def externalControllers = []
+if (project.hasProperty('external_jars_dir')) {
+   def externalDir = file(project.property('external_jars_dir'))
+   externalControllers = [
+      ['iris2-zigbee-controller-*.jar', 'arcus-zigbee-controller-*.jar'],
+      ['iris2-zwave-controller-*.jar', 'arcus-zw-controller-*.jar']
+   ].collect { names ->
+      def found = fileTree(dir: externalDir, includes: names).files
+      if (found.size() != 1) {
+         throw new GradleException("external_jars_dir must have exactly one of ${names}, found ${found*.name} in ${externalDir}")
+      }
+      found.first()
+   }
+}
+def openControllers = files({
+   [':agent:arcus-zigbee-controller', ':agent:arcus-zw-controller'].collect {
+      project(it).tasks.named('jar').get().archiveFile
+   }
+})
+def usesIris2Zigbee = externalControllers.any { it.name.startsWith('iris2-zigbee-') }
+
+if (externalControllers) {
+   ext.linkageJars = externalControllers
+   apply from: file("${rootDir}/agent/gradle/check-linkage.gradle")
+}
+
 distributions {
    main {
       contents {
@@ -76,11 +104,18 @@ distributions {
                return
             }
 
-            // When using iris2 jars, exclude the ARM32 epoll native —
-            // iris2 zigbee controller crashes when epoll is available.
-            if (project.hasProperty('external_jars_dir') &&
+            // When using the iris2 zigbee jar, exclude the ARM32 epoll native —
+            // it crashes when epoll is available.
+            if (usesIris2Zigbee &&
                 it.name.startsWith('netty-transport-native-epoll-') &&
                 it.name.contains('arm_32')) {
+               it.exclude()
+               return
+            }
+
+            // External controllers replace the open-source ones. They can have
+            // the same names, so tell them apart by where they come from.
+            if (externalControllers && openControllers.contains(it.file)) {
                it.exclude()
                return
             }
@@ -105,12 +140,6 @@ distributions {
          exclude ('**/META-INF/**')
          exclude ('**/netty-transport-native-kqueue-*')
 
-         // When using external jars, exclude the open-source replacements
-         if (project.hasProperty('external_jars_dir')) {
-            exclude ('**/arcus-zigbee-controller-*.jar')
-            exclude ('**/arcus-zw-controller-*.jar')
-         }
-
          into('conf') {
             from project(":agent:arcus-agent").file('src/dist/main/conf/')
             from project(":agent:arcus-agent").file('agent.version')
@@ -131,15 +160,8 @@ distributions {
             from patchNettyBuffer.outputs.files
          }
 
-         // Include closed-source controller jars extracted from a hub.
-         // Usage: ./gradlew distTar -Pexternal_jars_dir=/path/to/extracted/hub/libs
-         if (project.hasProperty('external_jars_dir')) {
-            into('libs') {
-               from(project.property('external_jars_dir')) {
-                  include 'iris2-zigbee-controller-*.jar'
-                  include 'iris2-zwave-controller-*.jar'
-               }
-            }
+         into('libs') {
+            from externalControllers
          }
       }
    }

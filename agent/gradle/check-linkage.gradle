@@ -1,0 +1,139 @@
+/*
+ * Checks that every method and field the jars in `linkageJars` use exists in
+ * the rest of the distribution or in the JDK. Those jars aren't compiled with
+ * this build, so without this a mismatch would only show up on a hub.
+ *
+ * Classes loaded by name are not covered.
+ */
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.FieldVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
+import java.util.jar.JarFile
+
+buildscript {
+   repositories {
+      mavenCentral()
+   }
+   dependencies {
+      classpath 'org.ow2.asm:asm:9.7'
+   }
+}
+
+class LinkageChecker {
+   static final int API = Opcodes.ASM9
+
+   final Map<String, byte[]> classpath = [:]
+   final Map<String, Map> cache = [:]
+   final Set<String> missing = new TreeSet<>()
+   int references = 0
+
+   static void eachClass(File file, Closure action) {
+      new JarFile(file).withCloseable { jar ->
+         jar.entries().findAll { it.name.endsWith('.class') && !it.name.startsWith('META-INF/') }.each {
+            action(it.name - ~/\.class$/, jar.getInputStream(it).bytes)
+         }
+      }
+   }
+
+   void check(byte[] code) {
+      def checker = this
+      def reader = new ClassReader(code)
+      def user = reader.className
+      reader.accept(new ClassVisitor(API) {
+         MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+            return new MethodVisitor(API) {
+               void visitMethodInsn(int opcode, String owner, String method, String methodDesc, boolean isInterface) {
+                  checker.use(owner, method + methodDesc, user)
+               }
+
+               void visitFieldInsn(int opcode, String owner, String field, String fieldDesc) {
+                  checker.use(owner, field + ':' + fieldDesc, user)
+               }
+            }
+         }
+      }, 0)
+   }
+
+   void use(String owner, String member, String user) {
+      references++
+      // Arrays have only Object's methods, and the JVM accepts any signature
+      // for MethodHandle.invoke and the VarHandle accessors
+      if (owner.startsWith('[') || owner in ['java/lang/invoke/MethodHandle', 'java/lang/invoke/VarHandle']) {
+         return
+      }
+      if (!has(owner, member)) {
+         missing.add("${owner}.${member} used by ${user}".toString())
+      }
+   }
+
+   boolean has(String owner, String member) {
+      def type = load(owner)
+      return type != null && (type.members.contains(member) || type.parents.any { has(it, member) })
+   }
+
+   Map load(String name) {
+      if (!cache.containsKey(name)) {
+         def code = classpath[name] ?:
+               ClassLoader.platformClassLoader.getResourceAsStream(name + '.class')?.withCloseable { it.bytes }
+         cache[name] = code == null ? null : read(code)
+      }
+      return cache[name]
+   }
+
+   static Map read(byte[] code) {
+      def reader = new ClassReader(code)
+      Set<String> members = []
+      reader.accept(new ClassVisitor(API) {
+         MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+            members.add(name + desc)
+            return null
+         }
+
+         FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
+            members.add(name + ':' + desc)
+            return null
+         }
+      }, ClassReader.SKIP_CODE)
+      return [members: members, parents: [reader.superName, *reader.interfaces].findAll()]
+   }
+}
+
+// Missing members that only get a warning. The iris2 zigbee jar asks the 4G
+// service, which is no longer in the agent, before a device firmware update.
+ext.knownMissing = ['com/iris/agent/fourg/FourgService.isAuthorized()Z used by com/iris/agent/zigbee/ZigbeeOtaCluster']
+
+task checkExternalLinkage {
+   description 'Checks that external controller jars link against this build of the agent.'
+
+   def replaced = ['arcus-zigbee-controller', 'arcus-zw-controller']
+   def targets = files(linkageJars)
+   def libs = configurations.runtimeClasspath
+   def patched = files(patchNettyBuffer)
+   inputs.files(targets, libs, patched)
+
+   doLast {
+      def checker = new LinkageChecker()
+      def others = libs.files.findAll { lib ->
+         !lib.name.startsWith('netty-buffer-') && !replaced.any { lib.name.startsWith(it + '-') }
+      }
+      (targets.files + patched.asFileTree.files + others).findAll { it.name.endsWith('.jar') }.each { jar ->
+         LinkageChecker.eachClass(jar) { name, code -> checker.classpath.putIfAbsent(name, code) }
+      }
+      targets.each { jar -> LinkageChecker.eachClass(jar) { name, code -> checker.check(code) } }
+
+      knownMissing.findAll { checker.missing.remove(it) }.each { logger.warn("Known to be missing: ${it}") }
+      def summary = "${targets*.name.join(', ')}: ${checker.references} references, ${checker.missing.size()} missing"
+      if (checker.missing) {
+         throw new GradleException("External controllers don't link against this agent. ${summary}\n  " +
+               checker.missing.join('\n  '))
+      }
+      logger.lifecycle("Checked ${summary}")
+   }
+}
+
+tasks.matching { it.name in ['distTar', 'distZip', 'installDist'] }.configureEach {
+   dependsOn checkExternalLinkage
+}

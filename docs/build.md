@@ -98,7 +98,7 @@ Everything else is set per area.
 **`agent/build.gradle`**: `agent/` subprojects
 - **Version:** from `agent/gradle.properties`
 - **Java:** `--release 11`, the JDK hubs run
-- **Netty:** every Netty module except tcnative is pinned to `netty_override_version` from `agent/gradle.properties`, so the platform Netty version that comes in through `common/` doesn't mix with it
+- **Netty:** tcnative is pinned to `tcnative_override_version` and every other Netty module to `netty_override_version`, both from `agent/gradle.properties`, so the platform Netty version that comes in through `common/` doesn't mix with it
 
 ---
 
@@ -171,7 +171,7 @@ Exact versions live in `gradle/dependencies.gradle`; a major version is given he
 | Library | Notes |
 |---------|-------|
 | Netty | Overridable via `netty_override_version` property; `agent/` sets its own in `agent/gradle.properties` |
-| tcnative | Overridable via `tcnative_override_version` property |
+| tcnative | Overridable via `tcnative_override_version` property; `agent/` sets its own in `agent/gradle.properties`, to match the ARM32 library |
 | Groovy 5 | Driver DSL runtime (`org.apache.groovy`) |
 | Guice 6 | DI framework; multibindings is part of the core jar |
 | Cassandra Driver 4.x | DataStax `java-driver-core`, with its Netty and metrics excluded |
@@ -337,16 +337,18 @@ The agent targets **Java 11** (`--release 11` in `agent/build.gradle`), the JDK 
 
 The original Iris hub firmware included closed-source controller jars for ZigBee, Z-Wave, Sercomm cameras, Hue, and 4G. These are not part of the open-source repository but can be extracted from a working hub and included in the build.
 
-1. **Extract jars from a hub** — Copy the `iris2-*-controller-*.jar` files from a running hub's `/data/agent/libs/` directory.
+1. **Collect the jars** — Put one ZigBee and one Z-Wave controller jar in a directory: either the original `iris2-zigbee-controller-*.jar` and `iris2-zwave-controller-*.jar` from a running hub's `/data/agent/libs/`, or closed builds named `arcus-zigbee-controller-*.jar` and `arcus-zw-controller-*.jar`.
 
 2. **Build with external jars:**
 
 ```bash
 ./gradlew :agent:arcus-agent:arcus-agent-hub-v2:distTar \
-  -Pexternal_jars_dir=/path/to/extracted/hub/libs
+  -Pexternal_jars_dir=/path/to/controller/jars
 ```
 
-This includes the iris2 jars that `agent/arcus-agent/hub-v2/build.gradle` lists in the distribution and excludes the open-source stub replacements (`arcus-zigbee-controller`, `arcus-zw-controller`). Other jars in the directory, such as the camera controller, are ignored.
+These replace the open-source `arcus-zigbee-controller` and `arcus-zw-controller` in the distribution. Other jars in the directory, such as the camera controller, are ignored. The build fails if the directory doesn't have exactly one jar for each controller, or if a jar uses a method or field that this version of the agent doesn't have (`agent/gradle/check-linkage.gradle`).
+
+The resulting `.tar.gz` is the complete agent bundle for the hub OS: copy it to `meta-iris/recipes-core/iris-agent/files/arcus-agent-hub.tar.gz` in arcushubos. To always build with the same jars, set `external_jars_dir` in `~/.gradle/gradle.properties`.
 
 ### Netty 4.0/4.1 Compatibility
 
@@ -382,7 +384,7 @@ The Dockerfiles are in `agent/arcus-hal/hub-v2/docker/`:
 - `Dockerfile.netty-arm32` — BoringSSL static build (self-contained, no system OpenSSL dependency)
 - `Dockerfile.netty-arm32-openssl` — Dynamic linking against system OpenSSL
 
-**Note:** When building with `-Pexternal_jars_dir` (iris2 jars), the ARM32 epoll native jar is automatically excluded from the distribution. The iris2 zigbee controller's `EpollSerialTransport` is incompatible with Netty 4.1 epoll on UART file descriptors.
+**Note:** When building with the iris2 zigbee jar, the ARM32 epoll native jar is automatically excluded from the distribution. The iris2 zigbee controller's `EpollSerialTransport` is incompatible with Netty 4.1 epoll on UART file descriptors.
 
 ### Output Structure
 
@@ -509,7 +511,7 @@ Without `-Ppw` it uses `scp`/`ssh` with your installed key. It is meant to uploa
 | `use_jacoco` | Enable code coverage | `false` |
 | `eyeris_owasp` | Enable OWASP dependency checking | unset |
 | `netty_override_version` | Override Netty version | platform: `gradle/dependencies.gradle`; agent: set in `agent/gradle.properties` |
-| `tcnative_override_version` | Override Tomcat Native version | — |
+| `tcnative_override_version` | Override Tomcat Native version | platform: `gradle/dependencies.gradle`; agent: set in `agent/gradle.properties` |
 | `cpus`, `mem`, `instances` | Docker resource allocation | — |
 | `exposePort` | Ports to expose on Docker container | — |
 | `hub` | Hub IP for `:agent:deploy` | — |
